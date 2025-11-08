@@ -8,6 +8,8 @@
 #include <unistd.h>
 #include <sys/mman.h>
 #include <fcntl.h>
+#include <elf.h>
+#include <string.h>
 
 void *map_elf(const char *filename)
 {
@@ -44,6 +46,20 @@ void load_and_run(const char *filename, int argc, char **argv, char **envp)
 	 * Validate ELF magic bytes - "Not a valid ELF file" + exit code 3 if invalid.
 	 * Validate ELF class is 64-bit (ELFCLASS64) - "Not a 64-bit ELF" + exit code 4 if invalid.
 	 */
+	Elf64_Ehdr *elf_ehdr = (Elf64_Ehdr *)elf_contents;
+
+	if (elf_ehdr->e_ident[EI_MAG0] != ELFMAG0 ||
+		elf_ehdr->e_ident[EI_MAG1] != ELFMAG1 ||
+		elf_ehdr->e_ident[EI_MAG2] != ELFMAG2 ||
+		elf_ehdr->e_ident[EI_MAG3] != ELFMAG3) {
+		fprintf(stderr, "Not a valid ELF file\n");
+		exit(3);
+	}
+
+	if (elf_ehdr->e_ident[EI_CLASS] != ELFCLASS64) {
+		fprintf(stderr, "Not a 64-bit ELF\n");
+		exit(4);
+	}
 
 	/**
 	 * TODO: Load PT_LOAD segments
@@ -51,6 +67,38 @@ void load_and_run(const char *filename, int argc, char **argv, char **envp)
 	 * For each PT_LOAD segment:
 	 * - Map the segments in memory. Permissions can be RWX for now.
 	 */
+	Elf64_Phdr *elf_phdr = (Elf64_Phdr *)((char *)elf_contents + elf_ehdr->e_phoff);
+//se vor crea in memorie zone unde sa fie copiat codul si datele din
+//fiecare fisier din Elf64_Phdr
+
+	size_t page_size = getpagesize();
+
+	for (size_t i = 0; i < elf_ehdr->e_phnum; i++) {
+		if (elf_phdr[i].p_type == PT_LOAD) {
+
+			Elf64_Addr seg_start = elf_phdr[i].p_vaddr & ~(page_size - 1);
+			Elf64_Addr seg_end = (elf_phdr[i].p_vaddr + elf_phdr[i].p_memsz + page_size - 1) & ~(page_size - 1);
+			size_t map_size = seg_end - seg_start;
+
+			void *dest = mmap((void *)seg_start, map_size,
+			    PROT_READ | PROT_WRITE | PROT_EXEC,
+				MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+
+			if (dest == MAP_FAILED) {
+				perror("mmap");
+				exit(5);
+			}
+//
+			void *source = (char *)elf_contents + elf_phdr[i].p_offset;
+
+			memcpy((void *)elf_phdr[i].p_vaddr, source, elf_phdr[i].p_filesz);
+
+			if (elf_phdr[i].p_memsz > elf_phdr[i].p_filesz) {
+				memset((char *)elf_phdr[i].p_vaddr + elf_phdr[i].p_filesz, 0,
+				elf_phdr[i].p_memsz - elf_phdr[i].p_filesz);
+			}
+		}
+	}
 
 	/**
 	 * TODO: Load Memory Regions with Correct Permissions
@@ -58,6 +106,45 @@ void load_and_run(const char *filename, int argc, char **argv, char **envp)
 	 *	- Set memory permissions according to program header p_flags (PF_R, PF_W, PF_X).
 	 *	- Use mprotect() or map with the correct permissions directly using mmap().
 	 */
+	for (size_t i = 0; i < elf_ehdr->e_phnum; i++) {
+		if (elf_phdr[i].p_type == PT_LOAD) {
+			Elf64_Addr seg_start = elf_phdr[i].p_vaddr & ~(page_size - 1);
+			Elf64_Addr seg_end = (elf_phdr[i].p_vaddr + elf_phdr[i].p_memsz + page_size - 1) & ~(page_size - 1);
+			size_t map_size = seg_end - seg_start;
+
+			int pr = 0;
+
+			if (elf_phdr[i].p_flags & PF_R)
+				pr |= PROT_READ;
+
+			if (elf_phdr[i].p_flags & PF_W)
+				pr |= PROT_WRITE;
+
+			if (elf_phdr[i].p_flags & PF_X)
+				pr |= PROT_EXEC;
+
+			void *dst = mmap((void *)seg_start, map_size, PROT_READ | PROT_WRITE,
+				MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+
+			void *srs = (char *)elf_contents + elf_phdr[i].p_offset;
+
+			memcpy((void *)elf_phdr[i].p_vaddr, srs, elf_phdr[i].p_filesz);
+
+			if (elf_phdr[i].p_memsz > elf_phdr[i].p_filesz) {
+				memset((char *)elf_phdr[i].p_vaddr + elf_phdr[i].p_filesz, 0,
+				elf_phdr[i].p_memsz - elf_phdr[i].p_filesz);
+			}
+
+			if (mprotect((void *)seg_start, map_size, pr) < 0) {
+				perror("mprotect");
+				exit(6);
+			}
+		}
+	}
+
+	void (*entry)() = (void (*)())elf_ehdr->e_entry;
+
+	entry();
 
 	/**
 	 * TODO: Support Static Non-PIE Binaries with libc
@@ -76,7 +163,7 @@ void load_and_run(const char *filename, int argc, char **argv, char **envp)
 	 */
 
 	// TODO: Set the entry point and the stack pointer
-	void (*entry)() = NULL;
+	//void (*entry)() = NULL;
 
 	// Transfer control
 	__asm__ __volatile__(
