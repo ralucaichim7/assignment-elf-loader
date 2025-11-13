@@ -142,10 +142,6 @@ void load_and_run(const char *filename, int argc, char **argv, char **envp)
 		}
 	}
 
-	void (*entry)() = (void (*)())elf_ehdr->e_entry;
-
-	entry();
-
 	/**
 	 * TODO: Support Static Non-PIE Binaries with libc
 	 * Must set up a valid process stack, including:
@@ -153,7 +149,88 @@ void load_and_run(const char *filename, int argc, char **argv, char **envp)
 	 *	- auxv vector (with entries like AT_PHDR, AT_PHENT, AT_PHNUM, etc.)
 	 * Note: Beware of the AT_RANDOM, AT_PHDR entries, the application will crash if you do not set them up properly.
 	 */
-	void *sp = NULL;
+	size_t size = 8 * 1024 * 1024;//8MB
+
+	char *stack = mmap(NULL, size, PROT_READ | PROT_WRITE,
+						MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+
+	if (stack == MAP_FAILED) {
+		fprintf(stderr, "mmap for stack\n");
+		exit(7);
+	}
+
+	//pointer la vf stack-ului
+	void *sp = (char *)stack + size;
+
+	sp = (void *)((size_t)sp & ~0xF);
+
+	//mai intai string-uri
+	size_t c_envp = 0;
+
+	while (envp[c_envp])
+		c_envp++;
+
+	char *envp_addr[c_envp];
+
+	for (int i = c_envp - 1; i >= 0; i--) {
+		sp -= strlen(envp[i]) + 1;
+		memcpy(sp, envp[i], strlen(envp[i]) + 1);
+		envp_addr[i] = sp;
+	}
+
+	char *argv_addr[argc];
+
+	for (int i = argc - 1; i >= 0; i--) {
+		sp -= strlen(argv[i]) + 1;
+		memcpy(sp, argv[i], strlen(argv[i]) + 1);
+		argv_addr[i] = sp;
+	}
+
+	//pentru auxv
+	sp -= 16;
+	char *random = sp;
+
+	for (int i = 0; i < 16; i++)
+		random[i] = rand() & 0xFF;
+
+	sp -= 8; *(size_t *)sp = 0;
+	sp -= 8; *(size_t *)sp = AT_NULL;
+
+	sp -= 8; *(size_t *)sp = (size_t)random;
+	sp -= 8; *(size_t *)sp = AT_RANDOM;
+
+	sp -= 8; *(size_t *)sp = page_size;
+	sp -= 8; *(size_t *)sp = AT_PAGESZ;
+
+	sp -= 8; *(size_t *)sp = (size_t)elf_contents + elf_ehdr->e_phoff;
+	sp -= 8; *(size_t *)sp = AT_PHDR;
+
+	sp -= 8; *(size_t *)sp = sizeof(Elf64_Phdr);
+	sp -= 8; *(size_t *)sp = AT_PHENT;
+
+	sp -= 8; *(size_t *)sp = elf_ehdr->e_phnum;
+	sp -= 8; *(size_t *)sp = AT_PHNUM;
+
+
+	//adrese
+	sp -= 8;
+	*(size_t *)sp = 0;
+	for (int i = c_envp - 1; i >= 0; i--) {
+		sp -= 8;
+		*(size_t *)sp = (size_t)envp_addr[i];
+	}
+
+	sp -= 8;
+	*(size_t *)sp = 0;
+	for (int i = argc - 1; i >= 0; i--) {
+		sp -= 8;
+		*(size_t *)sp = (size_t)argv_addr[i];
+	}
+
+	sp -= sizeof(size_t);
+	*(size_t *)sp = argc;
+
+	void (*entry)() = (void (*)())elf_ehdr->e_entry;
 
 	/**
 	 * TODO: Support Static PIE Executables
