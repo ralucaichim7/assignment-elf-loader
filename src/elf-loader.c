@@ -88,7 +88,7 @@ void load_and_run(const char *filename, int argc, char **argv, char **envp)
 				perror("mmap");
 				exit(5);
 			}
-//
+
 			void *source = (char *)elf_contents + elf_phdr[i].p_offset;
 
 			memcpy((void *)elf_phdr[i].p_vaddr, source, elf_phdr[i].p_filesz);
